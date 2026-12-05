@@ -31,13 +31,10 @@ class StartButtonPosition(URLProcessor):
                 "bool InitializeDebounce();\n"
                 "DispatcherTimer debounceTimer{nullptr};\n\n"
             )
-            .replace_regex(
-                re.escape(
-                    """ RunFromWindowThread(
-        hTaskbarWnd, [](void* pParam) { ApplySettingsFromTaskbarThread(); }, 0);"""
-                ),
-                read_patch("startbuttonposition_apply_settings_window_guard.cpp"),
-                in_function="void ApplySettingsStartButtonPosition(HWND hTaskbarWnd)",
+            .insert_after_literal(
+                "void ApplySettingsStartButtonPosition(HWND hTaskbarWnd) {",
+                "\n" + read_patch("startbuttonposition_apply_settings_window_guard.cpp").rstrip("\n"),
+                label="skip a taskbar window that is already gone",
             )
             .replace_regex(
                 re.escape(
@@ -394,19 +391,18 @@ class StartButtonPosition(URLProcessor):
             "int g_searchMenuOriginalPos, g_startMenuOriginalWidth;",
             count=1,
         )
+        # Fork addition: see MoveFlyoutWindowTai. Upstream (v1.3.4) moved the
+        # move itself out of the search branch and split it around the cloak:
+        # uncloak, move, then `original()`, and on cloak `original()` first. The
+        # cloak half never runs here (`if (cloak) return original();` above), so
+        # both calls are folded into one move followed by `original()`.
         patch.replace_regex(
-            r"if \(target == DwmTarget::SearchHost\).*?\}\s+SetWindowPos",
-            read_patch("startbuttonposition_start_menu_position_code.cpp")+ "\nSetWindowPos",
+            re.escape("if (target == DwmTarget::SearchHost) {") + r".*?\n    return hr;\n}",
+            read_patch("startbuttonposition_start_menu_position_code.cpp")
+            + "\n    MoveFlyoutWindowTai(hwnd, x, y, cx, cy);"
+            + "\n    return original();\n}",
             count=1,
-            label="replace SetWindowPos target branch",
-        )
-        # Fork addition: see MoveFlyoutWindowTai.
-        patch.replace_literal(
-            "SetWindowPos(hwnd, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);",
-            "MoveFlyoutWindowTai(hwnd, x, y, cx, cy);",
-            count=1,
-            in_function="HRESULT WINAPI DwmSetWindowAttribute_Hook(",
-            label="move flyouts without waiting on them",
+            label="replace the flyout placement and its window moves",
         )
         # Up to v1.3.2 this also removed the collapse of the pinned buttons
         # (margin.Right = -width and its undo), which sat in ApplyStyle(XamlRoot)
